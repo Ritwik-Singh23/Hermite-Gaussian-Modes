@@ -1,56 +1,57 @@
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy.special import hermite
+import math
 
-# Parameters
-w0 = 1.0
-x = np.linspace(-3, 3, 500)
-y = np.linspace(-3, 3, 500)
-X, Y = np.meshgrid(x, y)
-
-def get_hg_field(m, n, X, Y, w0):
-    """Calculates the electric field (not intensity) of an HG mode"""
-    Hm = hermite(m)
-    Hn = hermite(n)
-    x_scaled = np.sqrt(2) * X / w0
-    y_scaled = np.sqrt(2) * Y / w0
+# 1. High-order HG Mode Function
+def hg_mode(m, n, x, y, w0=0.5): 
+    norm = np.sqrt(2 / (np.pi * w0**2 * 2**(m+n) * math.factorial(m) * math.factorial(n)))
     
-    # We return the FIELD (complex/real) so we can sum them coherently
-    field = (Hm(x_scaled) * Hn(y_scaled) * np.exp(-(X**2 + Y**2) / w0**2))
-    return field
+    def hermite(n, val):
+        if n == 0: return np.ones_like(val)
+        if n == 1: return 2 * val
+        h = [np.ones_like(val), 2 * val]
+        for i in range(2, n + 1):
+            h.append(2 * val * h[i-1] - 2 * (i-1) * h[i-2])
+        return h[n]
 
-# To create a square, we sum the first few even modes.
-# These coefficients (weights) are chosen to flatten the center.
-coeffs = [1.0, 0.5, 0.1] # Weights for modes 0, 2, and 4
-orders = [0, 2, 4]
+    term_x = hermite(m, np.sqrt(2)*x/w0) * np.exp(-x**2 / w0**2)
+    term_y = hermite(n, np.sqrt(2)*y/w0) * np.exp(-y**2 / w0**2)
+    return norm * term_x * term_y
 
-total_field = np.zeros_like(X, dtype=complex)
+# 2. Define the Square Target Mask
+def get_square_mask(X, Y, size=1.2):
+    # A square is defined by |x| < size AND |y| < size
+    mask = (np.abs(X) < size) & (np.abs(Y) < size)
+    return mask.astype(float)
 
-for i, m in enumerate(orders):
-    for j, n in enumerate(orders):
-        # We multiply the weights: weight_m * weight_n
-        weight = coeffs[i] * coeffs[j]
-        total_field += weight * get_hg_field(m, n, X, Y, w0)
+# 3. Setup Grid
+res = 400
+range_lim = 4
+x_vec = np.linspace(-range_lim, range_lim, res)
+y_vec = np.linspace(-range_lim, range_lim, res)
+X, Y = np.meshgrid(x_vec, y_vec)
 
-# Calculate final intensity
-intensity_square = np.abs(total_field)**2
+# 4. Modal Decomposition for the Square
+target = get_square_mask(X, Y)
+E_reconstructed = np.zeros_like(X, dtype=complex)
 
-# Visualization
-plt.figure(figsize=(10, 5))
+# We use a 10x10 grid of modes. 
+# For a square, only EVEN modes (0, 2, 4...) contribute due to symmetry.
+max_mode = 18
+for m in range(0, max_mode, 2):
+    for n in range(0, max_mode, 2):
+        mode = hg_mode(m, n, X, Y)
+        # Numerical Overlap Integral (The "Derivation" Step)
+        coeff = np.sum(target * mode) 
+        E_reconstructed += coeff * mode
 
-# 2D Plot
-plt.subplot(1, 2, 1)
-plt.imshow(intensity_square, extent=[-3,3,-3,3], cmap='inferno')
-plt.title("2D Square 'Flat-Top' Profile")
-plt.colorbar(label='Intensity')
+Intensity = np.abs(E_reconstructed)**2
 
-# 1D Cross-section to prove it's square/flat
-plt.subplot(1, 2, 2)
-plt.plot(x, intensity_square[250, :], color='red', lw=2)
-plt.title("Cross-section (1D Slice)")
-plt.xlabel("x")
-plt.ylabel("Intensity")
-plt.grid(True, alpha=0.3)
-
-plt.tight_layout()
+# 5. Plotting
+plt.figure(figsize=(7, 6))
+im = plt.pcolormesh(X, Y, Intensity, cmap='viridis', shading='auto')
+plt.title(f'Intensity of HG Superposition: Square (Modes up to {max_mode})')
+plt.xlabel('x')
+plt.ylabel('y')
+plt.colorbar(im, label='Intensity')
 plt.show()

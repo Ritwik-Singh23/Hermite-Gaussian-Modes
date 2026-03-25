@@ -2,65 +2,115 @@ import numpy as np
 import matplotlib.pyplot as plt
 from scipy.special import hermite
 
-# First, we need to import the necessary libraries:
-# We will be using numpy for numerical operations 
-# matplotlib for plotting
-# scipy for scientific computations 
+# Parameters
+w0 = 1.0  # beam waist
+z = 0  # position along beam axis (at waist for simplicity)
+lam = 532e-9  # wavelength in meters (e.g., green laser)
+k = 2 * np.pi / lam  # wave number
 
-# This file follows z = 0, the beam waist, and the beam is propagating in the +z direction.
-# Because we are at the beam waist, the radius of curvature is infinite and the Gouy phase is zero. 
+# Rayleigh range
+z_R = np.pi * w0**2 / lam
 
-# Beam waist
-w0 = 1.0
+# Beam parameters at position z
+w_z = w0 * np.sqrt(1 + (z/z_R)**2)
+R_z = z * (1 + (z_R/z)**2) if z != 0 else np.inf
+
+# Gouy phase for HG_22 mode (l=2, m=2, so N=l+m=4)
+psi_z = (4 + 1) * np.arctan(z / z_R)
 
 # Create grid
-x = np.linspace(-4, 4, 500)
-y = np.linspace(-4, 4, 500)
-
+x = np.linspace(-4*w0, 4*w0, 500)
+y = np.linspace(-4*w0, 4*w0, 500)
 X, Y = np.meshgrid(x, y)
 
-def hermite_gaussian(m, n, X, Y, w0):
+def hermite_gaussian_mode(l, m, X, Y, w0, z, z_R):
+    """
+    Calculate HG_lm mode based on Wikipedia formulation
     
-    # Get Hermite polynomials
+    E_lm(x,y,z) = E_0 * (w_0/w(z)) * H_l(√2 x/w(z)) * H_m(√2 y/w(z)) 
+                  * exp(-(x² + y²)/w(z)²) 
+                  * exp(-i*k(x² + y²)/(2R(z))) 
+                  * exp(i*(l+m+1)*ψ(z))
+    """
+    # Beam width at z
+    w_z = w0 * np.sqrt(1 + (z/z_R)**2)
+    
+    # Radius of curvature at z
+    if z != 0:
+        R_z = z * (1 + (z_R/z)**2)
+    else:
+        R_z = np.inf
+    
+    # Gouy phase
+    N = l + m
+    psi_z = (N + 1) * np.arctan(z / z_R)
+    
+    # Hermite polynomials
+    Hl = hermite(l)
     Hm = hermite(m)
-    Hn = hermite(n)
     
-    # Scaled coordinates
-    x_scaled = np.sqrt(2) * X / w0
-    y_scaled = np.sqrt(2) * Y / w0
+    # Normalized coordinates
+    x_norm = np.sqrt(2) * X / w_z
+    y_norm = np.sqrt(2) * Y / w_z
     
-    # Field amplitude
-    field = (
-        Hm(x_scaled) *
-        Hn(y_scaled) *
-        np.exp(-(X**2 + Y**2) / w0**2)
-    )
+    # Amplitude factor
+    amplitude = (w0 / w_z) * Hl(x_norm) * Hm(y_norm)
     
-    # Intensity
-    intensity = np.abs(field)**2
+    # Gaussian envelope
+    gaussian = np.exp(-(X**2 + Y**2) / w_z**2)
     
-    return intensity
+    # Phase terms (for intensity, we can ignore these, but they're here for completeness)
+    if R_z != np.inf:
+        phase_curvature = np.exp(-1j * k * (X**2 + Y**2) / (2 * R_z))
+    else:
+        phase_curvature = 1.0
+    
+    phase_gouy = np.exp(1j * psi_z)
+    
+    # Complete field
+    field = amplitude * gaussian * phase_curvature * phase_gouy
+    
+    return field
 
-# Define first 12 modes
-modes = [
-    (0,0),(1,0),(0,1),
-    (2,0),(1,1),(0,2),
-    (3,0),(2,1),(1,2),
-    (0,3),(2,2),(3,1)
-]
+# Calculate HG_22 mode
+field_22 = hermite_gaussian_mode(1, 1, X, Y, w0, z, z_R)
 
-# Create figure
-plt.figure(figsize=(12, 9))
+# Intensity is |E|²
+intensity_22 = np.abs(field_22)**2
 
-index = 1
-for n in range(3):        # rows
-    for m in range(4):    # columns
-        plt.subplot(3, 4, index)
-        I = hermite_gaussian(m, n, X, Y, w0)
-        plt.imshow(I, extent=[-4,4,-4,4])
-        plt.title(f"HG({m},{n})")
-        plt.axis('off')
-        index += 1
+# Visualization
+plt.figure(figsize=(14, 5))
+
+# 2D intensity plot
+plt.subplot(1, 3, 1)
+plt.imshow(intensity_22, extent=[x.min(), x.max(), y.min(), y.max()], 
+           cmap='inferno', origin='lower')
+plt.title("HG₂₂ Mode - 2D Intensity")
+plt.xlabel("x / w₀")
+plt.ylabel("y / w₀")
+plt.colorbar(label='Intensity (arb. units)')
+plt.axhline(0, color='white', linestyle='--', alpha=0.3, linewidth=0.5)
+plt.axvline(0, color='white', linestyle='--', alpha=0.3, linewidth=0.5)
+
+# Cross-section along x-axis
+plt.subplot(1, 3, 2)
+center_idx = len(y) // 2
+plt.plot(x/w0, intensity_22[center_idx, :], 'r-', linewidth=2, label='x-cut (y=0)')
+plt.title("Cross-section along x-axis")
+plt.xlabel("x / w₀")
+plt.ylabel("Intensity (arb. units)")
+plt.grid(True, alpha=0.3)
+plt.legend()
+
+# Cross-section along y-axis
+plt.subplot(1, 3, 3)
+center_idx = len(x) // 2
+plt.plot(y/w0, intensity_22[:, center_idx], 'b-', linewidth=2, label='y-cut (x=0)')
+plt.title("Cross-section along y-axis")
+plt.xlabel("y / w₀")
+plt.ylabel("Intensity (arb. units)")
+plt.grid(True, alpha=0.3)
+plt.legend()
 
 plt.tight_layout()
 plt.show()

@@ -1,49 +1,54 @@
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy.special import hermite
+import math
 
-# 1. Setup (Same as your square code)
-w0 = 1.0
-x = np.linspace(-3, 3, 500)
-y = np.linspace(-3, 3, 500)
-X, Y = np.meshgrid(x, y)
+# 1. Improved HG Mode function with very small waist for high-res
+def hg_mode(m, n, x, y, w0=0.4): 
+    norm = np.sqrt(2 / (np.pi * w0**2 * 2**(m+n) * math.factorial(m) * math.factorial(n)))
+    
+    def hermite(n, val):
+        if n == 0: return np.ones_like(val)
+        if n == 1: return 2 * val
+        h = [np.ones_like(val), 2 * val]
+        for i in range(2, n + 1):
+            h.append(2 * val * h[i-1] - 2 * (i-1) * h[i-2])
+        return h[n]
 
-def get_hg_field(m, n, X, Y, w0):
-    Hm = hermite(m)
-    Hn = hermite(n)
-    x_scaled = np.sqrt(2) * X / w0
-    y_scaled = np.sqrt(2) * Y / w0
-    return (Hm(x_scaled) * Hn(y_scaled) * np.exp(-(X**2 + Y**2) / w0**2))
+    term_x = hermite(m, np.sqrt(2)*x/w0) * np.exp(-x**2 / w0**2)
+    term_y = hermite(n, np.sqrt(2)*y/w0) * np.exp(-y**2 / w0**2)
+    return norm * term_x * term_y
 
-# 2. THE TRIANGLE RECIPE
-# We mix the fundamental mode with a vertical gradient (0,1) 
-# and a horizontal spreader (2,0) to create three corners.
-f00 = get_hg_field(0, 0, X, Y, w0) # The center
-f01 = get_hg_field(0, 1, X, Y, w0) # The vertical shift
-f20 = get_hg_field(2, 0, X, Y, w0) # The horizontal base
+# 2. Define the "Target" - This is a Triangle mask
+def get_triangle_mask(X, Y, size=1.5):
+    # Equilateral triangle math
+    mask = (Y > -size/2) & (Y < -np.sqrt(3)*X + size) & (Y < np.sqrt(3)*X + size)
+    return mask.astype(float)
 
-# By subtracting f01, we sharpen the top and broaden the bottom
-total_field = f00 - 0.7*f01 + 0.3*f20
+# 3. Setup Grid
+res = 400
+range_lim = 4
+x_vec = np.linspace(-range_lim, range_lim, res)
+y_vec = np.linspace(-range_lim, range_lim, res)
+X, Y = np.meshgrid(x_vec, y_vec)
 
-intensity = np.abs(total_field)**2
+# 4. Modal Decomposition (The "Derivation" in action)
+# We calculate coefficients by projecting the target onto the modes
+target = get_triangle_mask(X, Y)
+E_reconstructed = np.zeros_like(X, dtype=complex)
 
-# 3. Visualization (Matching your UI)
-plt.figure(figsize=(10, 5))
+max_mode = 15 # Higher = Sharper. Your screenshot looks like index 8-10.
+for m in range(max_mode):
+    for n in range(max_mode):
+        mode = hg_mode(m, n, X, Y)
+        # Numerical overlap integral: Sum(Target * Mode)
+        coeff = np.sum(target * mode) 
+        E_reconstructed += coeff * mode
 
-# Plot 1: 2D Intensity (Should look like a 3-sided wedge)
-plt.subplot(1, 2, 1)
-plt.imshow(intensity, extent=[-3, 3, -3, 3], cmap='viridis', origin='lower')
-plt.title("2D Triangle Profile")
-plt.axis('off')
+Intensity = np.abs(E_reconstructed)**2
 
-# Plot 2: 1D Cross-section
-plt.subplot(1, 2, 2)
-# Vertical slice shows the "point" vs "flat base"
-plt.plot(y, intensity[:, 250], color='blue', lw=2)
-plt.fill_between(y, intensity[:, 250], color='blue', alpha=0.1)
-plt.title("Vertical Slice (Top to Bottom)")
-plt.xlabel("Position")
-plt.ylabel("Intensity")
-
-plt.tight_layout()
+# 5. Plot
+plt.figure(figsize=(6, 5))
+plt.pcolormesh(X, Y, Intensity, cmap='viridis', shading='auto')
+plt.title(f'HG Superposition: Triangle (Modes up to {max_mode})')
+plt.colorbar(label='Intensity')
 plt.show()
