@@ -1,0 +1,110 @@
+import numpy as np
+import matplotlib.pyplot as plt
+import math
+
+def hg_mode(m, n, x, y, w0=0.5):
+    norm = np.sqrt(2 / (np.pi * w0**2 * 2**(m+n) * math.factorial(m) * math.factorial(n)))
+    def hermite(n, val):
+        if n == 0: return np.ones_like(val)
+        if n == 1: return 2 * val
+        h = [np.ones_like(val), 2 * val]
+        for i in range(2, n + 1):
+            h.append(2 * val * h[i-1] - 2 * (i-1) * h[i-2])
+        return h[n]
+    term_x = hermite(m, np.sqrt(2)*x/w0) * np.exp(-x**2 / w0**2)
+    term_y = hermite(n, np.sqrt(2)*y/w0) * np.exp(-y**2 / w0**2)
+    return norm * term_x * term_y
+
+def get_square_mask(X, Y, size=1.2):
+    return ((np.abs(X) < size) & (np.abs(Y) < size)).astype(float)
+
+def reconstruct(target, modes):
+    E = np.zeros_like(target, dtype=complex)
+    for mode in modes:
+        coeff = np.sum(target * mode)
+        E += coeff * mode
+    return E
+
+def flatness(I, mask):
+    vals = I[mask]
+    return np.std(vals) / np.mean(vals) * 100
+
+# Grid
+res=400; range_lim=4; size=1.2; max_mode=25; w0=0.5
+x_vec = np.linspace(-range_lim, range_lim, res)
+y_vec = np.linspace(-range_lim, range_lim, res)
+X, Y = np.meshgrid(x_vec, y_vec)
+square_mask = get_square_mask(X, Y, size)
+square_bool = square_mask.astype(bool)
+
+# Precompute modes
+print("Precomputing modes...")
+modes = [hg_mode(m, n, X, Y, w0=w0) for m in range(0, max_mode, 2) for n in range(0, max_mode, 2)]
+print(f"  {len(modes)} modes computed.\n")
+
+# Original
+E_original = reconstruct(square_mask, modes)
+I_original = np.abs(E_original)**2
+print(f"Original flatness:  {flatness(I_original, square_bool):.1f}%")
+
+# Iterative correction
+n_iterations = 20
+lr = 0.5
+corrected_target = square_mask.copy().astype(float)
+flatness_history = []
+
+print("Running iterative correction...")
+for iteration in range(n_iterations):
+    E = reconstruct(corrected_target, modes)
+    I = np.abs(E)**2
+    f = flatness(I, square_bool)
+    flatness_history.append(f)
+    print(f"  Iter {iteration+1:2d}: flatness = {f:.2f}%")
+
+    mean_I = np.mean(I[square_bool])
+    I_norm = I / (mean_I + 1e-12)
+    correction = np.clip(1.0 / (I_norm + 1e-12), 0.1, 10.0)
+    corrected_target = corrected_target * (1.0 + lr * (correction - 1.0))
+    corrected_target *= square_mask
+
+E_final = reconstruct(corrected_target, modes)
+I_final = np.abs(E_final)**2
+flat_orig  = flatness(I_original, square_bool)
+flat_final = flatness(I_final,    square_bool)
+print(f"\nFinal flatness:     {flat_final:.1f}%")
+
+# Normalise for plotting
+I_orig_plot  = (I_original / I_original[square_bool].max()) * square_mask
+I_final_plot = (I_final    / I_final[square_bool].max())    * square_mask
+
+# Plot
+fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+fig.suptitle(f'HG Modal Decomposition  |  Iterative Flat-Top Correction  (even modes 0-{max_mode}, w0={w0}, {n_iterations} iters)',
+             fontsize=12, fontweight='bold')
+
+im1 = axes[0].pcolormesh(X, Y, I_orig_plot, cmap='viridis', shading='auto')
+axes[0].set_title(f'Original (Gaussian Biased)\nFlatness: {flat_orig:.1f}%')
+axes[0].set_xlabel('x'); axes[0].set_ylabel('y')
+axes[0].set_xlim(-2, 2); axes[0].set_ylim(-2, 2)
+plt.colorbar(im1, ax=axes[0], label='Normalised Intensity')
+
+im2 = axes[1].pcolormesh(X, Y, I_final_plot, cmap='viridis', shading='auto')
+axes[1].set_title(f'Iteratively Corrected\nFlatness: {flat_final:.1f}%')
+axes[1].set_xlabel('x'); axes[1].set_ylabel('y')
+axes[1].set_xlim(-2, 2); axes[1].set_ylim(-2, 2)
+plt.colorbar(im2, ax=axes[1], label='Normalised Intensity')
+
+mid = res // 2
+axes[2].plot(x_vec, I_orig_plot[mid, :],  color='tomato',    lw=2, label=f'Original  ({flat_orig:.1f}%)')
+axes[2].plot(x_vec, I_final_plot[mid, :], color='royalblue', lw=2, label=f'Corrected ({flat_final:.1f}%)')
+axes[2].axvline(-size, color='gray',  ls='--', lw=1, label='Square edge')
+axes[2].axvline( size, color='gray',  ls='--', lw=1)
+axes[2].axhline(1.0,   color='black', ls=':',  lw=1, label='Ideal flat top')
+axes[2].set_title('Cross-Section Through Centre (y = 0)')
+axes[2].set_xlabel('x'); axes[2].set_ylabel('Normalised Intensity')
+axes[2].set_xlim(-2, 2); axes[2].set_ylim(0, 1.3)
+axes[2].legend(); axes[2].grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.show()
+print("Done.")

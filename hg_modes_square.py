@@ -37,7 +37,7 @@ E_reconstructed = np.zeros_like(X, dtype=complex)
 
 # We use a 10x10 grid of modes. 
 # For a square, only EVEN modes (0, 2, 4...) contribute due to symmetry.
-max_mode = 18
+max_mode = 25
 for m in range(0, max_mode, 2):
     for n in range(0, max_mode, 2):
         mode = hg_mode(m, n, X, Y)
