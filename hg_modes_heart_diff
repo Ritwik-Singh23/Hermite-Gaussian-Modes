@@ -1,0 +1,139 @@
+import numpy as np
+import matplotlib.pyplot as plt
+import math
+
+def hg_mode(m, n, x, y, w0=0.5):
+    norm = np.sqrt(2 / (np.pi * w0**2 * 2**(m+n) * math.factorial(m) * math.factorial(n)))
+    def hermite(n, val):
+        if n == 0: return np.ones_like(val)
+        if n == 1: return 2 * val
+        h = [np.ones_like(val), 2 * val]
+        for i in range(2, n + 1):
+            h.append(2 * val * h[i-1] - 2 * (i-1) * h[i-2])
+        return h[n]
+    term_x = hermite(m, np.sqrt(2)*x/w0) * np.exp(-x**2 / w0**2)
+    term_y = hermite(n, np.sqrt(2)*y/w0) * np.exp(-y**2 / w0**2)
+    return norm * term_x * term_y
+
+def get_heart_mask(X, Y, scale=1.5):
+    Xs = X / scale
+    Ys = Y / scale - 0.2
+    return ((Xs**2 + Ys**2 - 1)**3 - Xs**2 * Ys**3 <= 0).astype(float)
+
+def reconstruct(target, modes):
+    E = np.zeros_like(target, dtype=complex)
+    for mode in modes:
+        E += np.sum(target * mode) * mode
+    return E
+
+def flatness(I, mask):
+    return np.std(I[mask]) / np.mean(I[mask]) * 100
+
+res=400; range_lim=4; max_mode=25; w0=0.5
+x_vec = np.linspace(-range_lim, range_lim, res)
+y_vec = np.linspace(-range_lim, range_lim, res)
+X, Y  = np.meshgrid(x_vec, y_vec)
+
+heart_mask = get_heart_mask(X, Y)
+heart_bool = heart_mask.astype(bool)
+left_bool  = (X <  0) & heart_bool
+right_bool = (X >= 0) & heart_bool
+
+# Split heart: left=1.0, right=0.5
+split_mask = np.zeros_like(X)
+split_mask[left_bool]  = 1.0
+split_mask[right_bool] = 0.5
+
+# All modes in x — odd modes needed for left/right asymmetry
+# All modes in y — heart has no top/bottom symmetry
+print("Precomputing modes...")
+modes = [hg_mode(m, n, X, Y, w0=w0)
+         for m in range(0, max_mode)
+         for n in range(0, max_mode)]
+print(f"  {len(modes)} modes\n")
+
+E_orig   = reconstruct(split_mask, modes)
+I_orig   = np.abs(E_orig)**2
+f_orig_l = flatness(I_orig, left_bool)
+f_orig_r = flatness(I_orig, right_bool)
+print(f"Original flatness — left:  {f_orig_l:.1f}%")
+print(f"Original flatness — right: {f_orig_r:.1f}%")
+
+# Iterative correction — each half corrected toward its own target level
+target      = split_mask.copy().astype(float)
+lr          = 0.5
+n_iter      = 20
+best_score  = f_orig_l + f_orig_r
+best_target = target.copy()
+
+print("\nRunning iterative correction...")
+for i in range(n_iter):
+    E = reconstruct(target, modes)
+    I = np.abs(E)**2
+    fl    = flatness(I, left_bool)
+    fr    = flatness(I, right_bool)
+    score = fl + fr
+    print(f"  Iter {i+1:2d}: left={fl:.2f}%  right={fr:.2f}%  combined={score:.2f}%")
+    if score < best_score:
+        best_score  = score
+        best_target = target.copy()
+
+    # Correct each half independently toward its own mean
+    corr_left  = np.clip(1.0 / (I/(np.mean(I[left_bool])  + 1e-12) + 1e-12), 0.1, 10.0)
+    corr_right = np.clip(1.0 / (I/(np.mean(I[right_bool]) + 1e-12) + 1e-12), 0.1, 10.0)
+
+    update_left  = target * (1.0 + lr*(corr_left  - 1.0))
+    update_right = target * (1.0 + lr*(corr_right - 1.0))
+    target = np.where(X < 0, update_left, update_right) * heart_mask
+
+print(f"\nBest combined flatness: {best_score:.1f}%")
+
+E_final  = reconstruct(best_target, modes)
+I_final  = np.abs(E_final)**2
+f_fin_l  = flatness(I_final, left_bool)
+f_fin_r  = flatness(I_final, right_bool)
+
+peak         = I_orig[left_bool].max()
+I_orig_plot  = I_orig  / peak * heart_mask
+I_final_plot = I_final / peak * heart_mask
+
+# --- Plot ---
+fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+fig.suptitle(f'Split Heart (left=1.0, right=0.5)  |  All modes  |  w0={w0}',
+             fontsize=12, fontweight='bold')
+
+im0 = axes[0].pcolormesh(X, Y, split_mask,   cmap='inferno', shading='auto')
+axes[0].set_title('Target Mask\n(left=1.0,  right=0.5)')
+axes[0].set_xlim(-3,3); axes[0].set_ylim(-3,3)
+axes[0].set_xlabel('x'); axes[0].set_ylabel('y')
+plt.colorbar(im0, ax=axes[0])
+
+im1 = axes[1].pcolormesh(X, Y, I_orig_plot,  cmap='inferno', shading='auto')
+axes[1].set_title(f'Original\nLeft: {f_orig_l:.1f}%   Right: {f_orig_r:.1f}%')
+axes[1].set_xlim(-3,3); axes[1].set_ylim(-3,3)
+axes[1].set_xlabel('x'); axes[1].set_ylabel('y')
+plt.colorbar(im1, ax=axes[1], label='Norm. Intensity')
+
+im2 = axes[2].pcolormesh(X, Y, I_final_plot, cmap='inferno', shading='auto')
+axes[2].set_title(f'Corrected ({n_iter} iters)\nLeft: {f_fin_l:.1f}%   Right: {f_fin_r:.1f}%')
+axes[2].set_xlim(-3,3); axes[2].set_ylim(-3,3)
+axes[2].set_xlabel('x'); axes[2].set_ylabel('y')
+plt.colorbar(im2, ax=axes[2], label='Norm. Intensity')
+
+plt.tight_layout()
+plt.show()
+
+# --- Cross-section ---
+fig2, ax = plt.subplots(figsize=(9, 4))
+mid = res//2
+ax.plot(x_vec, I_orig_plot[mid,:],  color='tomato',    lw=2, label=f'Original  (L:{f_orig_l:.1f}%  R:{f_orig_r:.1f}%)')
+ax.plot(x_vec, I_final_plot[mid,:], color='royalblue', lw=2, label=f'Corrected (L:{f_fin_l:.1f}%  R:{f_fin_r:.1f}%)')
+ax.axvline(0,   color='black', ls=':',  lw=1.5, label='Split (x=0)')
+ax.axhline(1.0, color='green', ls=':',  lw=1,   label='Target left (1.0)')
+ax.axhline(0.5, color='orange',ls=':',  lw=1,   label='Target right (0.5)')
+ax.set_title('Cross-Section Through Centre (y = 0)')
+ax.set_xlabel('x'); ax.set_ylabel('Norm. Intensity')
+ax.set_xlim(-3, 3); ax.set_ylim(-0.1, 1.4)
+ax.legend(loc='upper right'); ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.show()
