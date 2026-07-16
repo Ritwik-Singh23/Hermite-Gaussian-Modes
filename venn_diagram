@@ -1,0 +1,213 @@
+import numpy as np
+import matplotlib.pyplot as plt
+import math
+
+# ------------------ HG MODE ------------------
+def hg_mode(m, n, x, y, w0=0.5):
+    norm = np.sqrt(
+        2 / (np.pi * w0**2 * 2**(m+n) *
+        math.factorial(m) * math.factorial(n))
+    )
+
+    def hermite(n, val):
+        if n == 0:
+            return np.ones_like(val)
+        if n == 1:
+            return 2 * val
+
+        h0 = np.ones_like(val)
+        h1 = 2 * val
+
+        for i in range(2, n + 1):
+            h2 = 2 * val * h1 - 2 * (i - 1) * h0
+            h0, h1 = h1, h2
+
+        return h1
+
+    hx = hermite(m, np.sqrt(2) * x / w0)
+    hy = hermite(n, np.sqrt(2) * y / w0)
+
+    return norm * hx * hy * np.exp(-(x**2 + y**2) / w0**2)
+
+# ------------------ TWO CIRCLE MASK ------------------
+def get_two_circle_mask(X, Y, radius=1.0, separation=1.2):
+
+    # Left circle
+    left = ((X + separation/2)**2 + Y**2 <= radius**2)
+
+    # Right circle
+    right = ((X - separation/2)**2 + Y**2 <= radius**2)
+
+    # Union of both
+    return (left | right).astype(float)
+
+# ------------------ RECONSTRUCTION ------------------
+def reconstruct(target, modes, dx, dy):
+
+    E = np.zeros_like(target, dtype=complex)
+
+    for mode in modes:
+        coeff = np.sum(target * np.conj(mode)) * dx * dy
+        E += coeff * mode
+
+    return E
+
+# ------------------ FLATNESS ------------------
+def flatness(I, mask):
+    vals = I[mask]
+    return np.std(vals) / np.mean(vals) * 100
+
+# ------------------ GRID ------------------
+res = 400
+range_lim = 4
+max_mode = 25
+w0 = 0.5
+
+x_vec = np.linspace(-range_lim, range_lim, res)
+y_vec = np.linspace(-range_lim, range_lim, res)
+
+dx = x_vec[1] - x_vec[0]
+dy = y_vec[1] - y_vec[0]
+
+X, Y = np.meshgrid(x_vec, y_vec)
+
+# ------------------ TARGET ------------------
+circle_mask = get_two_circle_mask(
+    X,
+    Y,
+    radius=1.0,
+    separation=1.2
+)
+
+circle_bool = circle_mask.astype(bool)
+
+# ------------------ MODES ------------------
+print("Generating HG modes...")
+
+modes = []
+
+for m in range(0, max_mode, 2):   # even modes only (x symmetry)
+    for n in range(max_mode):
+
+        mode = hg_mode(m, n, X, Y, w0=w0)
+
+        # numerical normalization
+        norm = np.sqrt(np.sum(np.abs(mode)**2) * dx * dy)
+        mode /= norm
+
+        modes.append(mode)
+
+print(f"{len(modes)} modes generated.\n")
+
+# ------------------ ORIGINAL RECONSTRUCTION ------------------
+E_original = reconstruct(circle_mask, modes, dx, dy)
+I_original = np.abs(E_original)**2
+
+orig_flat = flatness(I_original, circle_bool)
+
+print(f"Original flatness: {orig_flat:.2f}%")
+
+# ------------------ ITERATIVE CORRECTION ------------------
+iterations = 25
+lr = 0.5
+
+corrected_target = circle_mask.copy().astype(float)
+
+flatness_history = []
+
+print("\nRunning correction loop...")
+
+for i in range(iterations):
+
+    E = reconstruct(corrected_target, modes, dx, dy)
+    I = np.abs(E)**2
+
+    f = flatness(I, circle_bool)
+    flatness_history.append(f)
+
+    print(f"Iter {i+1:2d}: flatness = {f:.2f}%")
+
+    mean_I = np.mean(I[circle_bool])
+
+    I_norm = I / (mean_I + 1e-12)
+
+    correction = np.clip(
+        1.0 / (I_norm + 1e-12),
+        0.2,
+        5.0
+    )
+
+    corrected_target *= (1 + lr * (correction - 1))
+    corrected_target *= circle_mask
+
+# ------------------ FINAL RESULT ------------------
+E_final = reconstruct(corrected_target, modes, dx, dy)
+I_final = np.abs(E_final)**2
+
+final_flat = flatness(I_final, circle_bool)
+
+print(f"\nFinal flatness: {final_flat:.2f}%")
+
+# ------------------ NORMALIZE FOR DISPLAY ------------------
+I_orig_plot = (
+    I_original / I_original[circle_bool].max()
+) * circle_mask
+
+I_final_plot = (
+    I_final / I_final[circle_bool].max()
+) * circle_mask
+
+# ------------------ PLOTS ------------------
+fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+
+# Original
+axes[0].pcolormesh(
+    X, Y, I_orig_plot,
+    cmap='inferno',
+    shading='auto'
+)
+
+axes[0].set_title(
+    f'Original\nFlatness: {orig_flat:.1f}%'
+)
+
+axes[0].set_xlim(-3, 3)
+axes[0].set_ylim(-3, 3)
+axes[0].set_aspect('equal')
+
+# Corrected
+axes[1].pcolormesh(
+    X, Y, I_final_plot,
+    cmap='inferno',
+    shading='auto'
+)
+
+axes[1].set_title(
+    f'Corrected\nFlatness: {final_flat:.1f}%'
+)
+
+axes[1].set_xlim(-3, 3)
+axes[1].set_ylim(-3, 3)
+axes[1].set_aspect('equal')
+
+# Cross-section
+mid = res // 2
+
+axes[2].plot(
+    x_vec,
+    I_orig_plot[mid, :],
+    label='Original'
+)
+
+axes[2].plot(
+    x_vec,
+    I_final_plot[mid, :],
+    label='Corrected'
+)
+
+axes[2].set_title('Cross-section (y=0)')
+axes[2].legend()
+axes[2].grid(alpha=0.3)
+
+plt.tight_layout()
+plt.show()
